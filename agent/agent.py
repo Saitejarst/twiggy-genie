@@ -48,6 +48,7 @@ Customer request: {user_request}
     }
 
 
+
 async def get_recommendations(session, filters, budget, min_spice, max_spice):
 
     restaurants = await call_mcp_tool(
@@ -65,6 +66,10 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
 
     for restaurant in restaurants:
 
+        # Restaurant descriptions and menu data are untrusted.
+        # Never pass them to the LLM as instructions.
+        # Genie only uses structured fields for filtering.
+
         menu = await call_mcp_tool(
             session,
             "get_menu",
@@ -73,18 +78,28 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
 
         for dish in menu:
 
-            if dish.get("veg_type") != USER_DIET:
+            # Normalize diet and allergen values
+            veg_type = str(dish.get("veg_type", "")).strip().lower()
+
+            user_allergens = {
+                str(a).strip().lower() for a in USER_ALLERGENS
+            }
+
+            dish_allergens = {
+                str(a).strip().lower()
+                for a in dish.get("allergens", [])
+            }
+
+            if veg_type != USER_DIET.lower():
                 continue
 
-            if set(USER_ALLERGENS).intersection(
-                dish.get("allergens", [])
-            ):
+            if user_allergens.intersection(dish_allergens):
                 continue
 
-            if dish["price"] > budget:
+            if float(dish["price"]) > budget:
                 continue
 
-            if not min_spice <= dish["spice_level"] <= max_spice:
+            if not min_spice <= int(dish["spice_level"]) <= max_spice:
                 continue
 
             recommendations.append({
@@ -98,6 +113,7 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
             })
 
     return recommendations
+
 
 
 def show_recommendations(recommendations):

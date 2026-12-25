@@ -19,6 +19,39 @@ from backend.security import hash_password, verify_password, generate_token
 app = FastAPI(title="Twiggy Genie API")
 security = HTTPBearer()
 
+
+def matches_diet(diet, dish):
+    veg_type = (dish.veg_type or "").strip().lower()
+
+    if diet == "veg":
+        return veg_type == "veg"
+
+    if diet == "jain":
+        return veg_type == "veg" and dish.jain_friendly is True
+
+    if diet == "eggetarian":
+        return veg_type in ["veg", "egg"]
+
+    if diet == "nonveg":
+        return True
+
+    return False
+
+
+def has_allergen_conflict(user_allergens, dish_allergens):
+    user_set = {
+        str(item).strip().lower()
+        for item in (user_allergens or [])
+    }
+
+    dish_set = {
+        str(item).strip().lower()
+        for item in (dish_allergens or [])
+    }
+
+    return bool(user_set.intersection(dish_set))
+
+
 class RegisterRequest(BaseModel):
     name: str
     email: EmailStr
@@ -367,6 +400,7 @@ class AddCartItemRequest(BaseModel):
     dish_id: str
     quantity: int = Field(default=1, gt=0)
 
+
 @app.post("/api/cart/items")
 def add_to_cart(
     data: AddCartItemRequest,
@@ -395,22 +429,20 @@ def add_to_cart(
                 detail="Dish not found"
             )
 
-        if user.diet == "veg" and dish.veg_type != "veg":
+        # Check user's diet preference
+        if not matches_diet(user.diet, dish):
             raise HTTPException(
                 status_code=400,
-                detail="Dish does not match your diet"
+                detail="Dish does not match your diet preference"
             )
 
-        common_allergens = set(user.allergens or [])
-        dish_allergens = set(dish.allergens or [])
-
-        if common_allergens.intersection(dish_allergens):
+        # Check allergens
+        if has_allergen_conflict(user.allergens, dish.allergens):
             raise HTTPException(
                 status_code=400,
                 detail="Dish contains your allergen"
             )
 
-        
         item = db.query(CartItem).filter(
             CartItem.cart_id == cart.id,
             CartItem.dish_id == dish.id
@@ -440,7 +472,7 @@ def add_to_cart(
 
             total += cart_dish.price * cart_item.quantity
 
-# Check user budget
+        # Check user budget
         budget_warning = None
 
         if total > user.budget:
@@ -449,11 +481,10 @@ def add_to_cart(
                 f"your budget of ₹{user.budget}"
             )
 
-
         db.commit()
 
         return {
-            "message": "Dish added to cart",
+            "message": "Dish added to cart successfully",
             "dish": dish.name,
             "quantity": item.quantity,
             "cart_total": total,
@@ -463,6 +494,7 @@ def add_to_cart(
 
     finally:
         db.close()
+
 
 
 @app.get("/api/orders/{order_id}")
@@ -703,12 +735,15 @@ def place_order(
 
             if not dish:
                 raise HTTPException(400, "Dish not found")
+            
             # Recheck dietary preference
-            if user.diet == "veg" and dish.veg_type != "veg":
+            if not matches_diet(user.diet, dish):
                 raise HTTPException(
-                    400,
-                    "Order contains a dish that violates your vegetarian preference"
+                    status_code=400,
+                    detail="Order contains a dish that violates your diet preference"
                 )
+
+            # Check restaurant availability
             restaurant = db.query(Restaurant).filter(
                 Restaurant.id == dish.restaurant_id
             ).first()
@@ -718,15 +753,13 @@ def place_order(
                     status_code=400,
                     detail=f"{restaurant.name if restaurant else 'Restaurant'} is currently closed"
                 )
-# Recheck allergens
-            user_allergens = set(user.allergens or [])
-            dish_allergens = set(dish.allergens or [])
 
-            if user_allergens.intersection(dish_allergens):
+            # Recheck allergens before checkout
+            if has_allergen_conflict(user.allergens, dish.allergens):
                 raise HTTPException(
-                    400,
-                    "Order contains one of your allergens"
-                )
+                    status_code=400,
+                    detail="Order contains one of your allergens"
+                )    
 
             total += dish.price * item.quantity
 
