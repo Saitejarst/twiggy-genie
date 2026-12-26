@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-MCP_URL = "http://127.0.0.1:8001/mcp"
+MCP_URL = "https://twiggy-genie-mcp-3k72.onrender.com/mcp"
 
 
 @asynccontextmanager

@@ -11,7 +11,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from agent.agent import extract_filters, get_recommendations
 from agent.tools import mcp_connection, call_mcp_tool
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = "https://twiggy-genie-t909.onrender.com"
 
 DIET_MAP = {
     "Vegetarian": "veg",
