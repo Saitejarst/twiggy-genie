@@ -616,4 +616,11 @@ def cancel_order(order_id: int) -> dict:
 
 # Start server AFTER registering tools
 if __name__ == "__main__":
+    import os
+
+    port = int(os.environ.get("PORT", 8001))
+
+    mcp.settings.host = "0.0.0.0"
+    mcp.settings.port = port
+
     mcp.run(transport="streamable-http")
