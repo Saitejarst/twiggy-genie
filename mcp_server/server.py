@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import os
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -8,6 +9,7 @@ import secrets
 import hashlib
 from mcp.server.auth.provider import TokenVerifier, AccessToken
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.orm import Session
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -55,14 +57,17 @@ class DatabaseTokenVerifier:
 # Create MCP server
 mcp = FastMCP(
     "Twiggy Genie",
-    host="127.0.0.1",
-    port=8001,
+    host="0.0.0.0",
+    port=int(os.environ.get("PORT", 8001)),
     token_verifier=DatabaseTokenVerifier(),
     auth=AuthSettings(
-        issuer_url="http://127.0.0.1:8001",
+        issuer_url="https://twiggy-genie-mcp-3k72.onrender.com",
         resource_server_url=None,
         required_scopes=["user"],
         validate_token_resource=False
+    ),
+    transport_security=TransportSecuritySettings(
+        allowed_hosts=["twiggy-genie-mcp-3k72.onrender.com"]
     )
 )
 
