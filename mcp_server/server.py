@@ -1,3 +1,8 @@
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
 import secrets
 import hashlib
@@ -378,7 +383,7 @@ def preview_order() -> dict:
         db.close()
 
 
-@mcp.tool()
+
 @mcp.tool()
 def place_order(
     confirmation_id: str,
@@ -389,11 +394,13 @@ def place_order(
     db = SessionLocal()
 
     try:
+        # Authenticate the user using this database session
         user = get_authenticated_user(db)
 
         if not user:
             return {"error": "Authentication required"}
 
+        # Find confirmation
         confirmation_hash = hashlib.sha256(
             confirmation_id.encode()
         ).hexdigest()
@@ -412,6 +419,7 @@ def place_order(
         if confirmation.expires_at < datetime.utcnow():
             return {"error": "Confirmation expired"}
 
+        # Get cart
         cart = db.query(Cart).filter(
             Cart.user_id == user.id
         ).first()
@@ -429,7 +437,9 @@ def place_order(
         total = 0
         signature_data = []
 
+        # Validate cart items
         for item in items:
+
             dish = db.query(Dish).filter(
                 Dish.id == item.dish_id
             ).first()
@@ -438,26 +448,45 @@ def place_order(
                 return {"error": "Dish not found"}
 
             if user.diet == "veg" and dish.veg_type != "veg":
-                return {"error": "Dish violates vegetarian preference"}
+                return {
+                    "error": "Dish violates vegetarian preference"
+                }
 
-            if user.diet == "jain" and not dish.jain_friendly:
-                return {"error": "Dish is not Jain-friendly"}
+            if user.diet == "jain":
+                if dish.veg_type != "veg" or not dish.jain_friendly:
+                    return {
+                        "error": "Dish is not Jain-friendly"
+                    }
 
-            if user.diet == "eggetarian" and dish.veg_type == "nonveg":
-                return {"error": "Dish violates eggetarian preference"}
+            if user.diet == "eggetarian":
+                if dish.veg_type not in ["veg", "egg"]:
+                    return {
+                        "error": "Dish violates eggetarian preference"
+                    }
 
-            user_allergens = set(user.allergens or [])
-            dish_allergens = set(dish.allergens or [])
+            user_allergens = {
+                str(a).strip().lower()
+                for a in (user.allergens or [])
+            }
+
+            dish_allergens = {
+                str(a).strip().lower()
+                for a in (dish.allergens or [])
+            }
 
             if user_allergens.intersection(dish_allergens):
-                return {"error": "Dish contains your allergen"}
+                return {
+                    "error": "Dish contains your allergen"
+                }
 
             restaurant = db.query(Restaurant).filter(
                 Restaurant.id == dish.restaurant_id
             ).first()
 
             if not restaurant or not restaurant.is_open:
-                return {"error": "Restaurant is currently closed"}
+                return {
+                    "error": "Restaurant is currently closed"
+                }
 
             total += dish.price * item.quantity
 
@@ -465,19 +494,25 @@ def place_order(
                 f"{dish.id}:{item.quantity}:{dish.price}"
             )
 
+        # Validate confirmation signature
         current_signature = "|".join(sorted(signature_data))
 
         if current_signature != confirmation.cart_signature:
-            return {"error": "Cart changed. Please preview again"}
+            return {
+                "error": "Cart changed. Please preview again"
+            }
 
         if total != confirmation.total_amount:
-            return {"error": "Order total changed. Please preview again"}
+            return {
+                "error": "Order total changed. Please preview again"
+            }
 
         if total > 2000 and not high_value_approved:
             return {
                 "error": "Order exceeds ₹2,000. Additional confirmation required."
             }
 
+        # Create order
         order = Order(
             user_id=user.id,
             total_amount=total,
@@ -485,6 +520,7 @@ def place_order(
         )
 
         db.add(order)
+
         confirmation.used = True
 
         db.query(CartItem).filter(
@@ -507,6 +543,7 @@ def place_order(
 
     finally:
         db.close()
+
 
 @mcp.tool()
 def track_order(order_id: int) -> dict:

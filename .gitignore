@@ -4,3 +4,10 @@ __pycache__/
 .env
 *.db
 .pytest_cache/
+.streamlit/secrets.toml
+.env
+*.db
+
+.streamlit/secrets.toml
+.env
+*.db

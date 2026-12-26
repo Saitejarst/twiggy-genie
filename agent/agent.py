@@ -15,20 +15,26 @@ DEFAULT_BUDGET = 300
 DEFAULT_MIN_SPICE = 3
 
 
+
 def extract_filters(user_request):
     prompt = f"""
-Extract the following details from the food request:
-- city
-- minimum restaurant rating
-- cuisine
+    Extract these details from the food request:
+    - city
+    - minimum restaurant rating
+    - cuisine
 
-Return only a JSON object.
+    If a detail is not mentioned, use:
+    - city: Bengaluru
+    - min_rating: 0
+    - cuisine: empty string
 
-Example:
-{{"city": "Bengaluru", "min_rating": 4, "cuisine": "South Indian"}}
+    Return only a JSON object.
 
-Customer request: {user_request}
-"""
+    Example:
+    {{"city": "Bengaluru", "min_rating": 4, "cuisine": ""}}
+
+    Customer request: {user_request}
+    """
 
     response = ask_llm(prompt)
 
@@ -36,9 +42,25 @@ Customer request: {user_request}
         match = re.search(r"\{.*?\}", response, re.DOTALL)
 
         if match:
-            return json.loads(match.group())
+            filters = json.loads(match.group())
 
-    except json.JSONDecodeError:
+            cuisine = str(filters.get("cuisine", "")).strip()
+
+            if cuisine.lower() in ["n/a", "none", "null", "not specified"]:
+                cuisine = ""
+
+            try:
+                min_rating = float(filters.get("min_rating", 0))
+            except (ValueError, TypeError):
+                min_rating = 0
+
+            return {
+                "city": filters.get("city", "Bengaluru"),
+                "min_rating": min_rating,
+                "cuisine": cuisine
+            }
+
+    except (json.JSONDecodeError, TypeError):
         pass
 
     return {
@@ -49,14 +71,34 @@ Customer request: {user_request}
 
 
 
-async def get_recommendations(session, filters, budget, min_spice, max_spice):
+
+
+async def get_recommendations(
+    session,
+    filters,
+    budget,
+    min_spice,
+    max_spice,
+    diet=None,
+    allergens=None
+):
+    diet = diet or USER_DIET
+    diet = diet.strip().lower()
+
+    allergens = allergens if allergens is not None else USER_ALLERGENS
+
+    # Safely handle rating returned by the LLM
+    try:
+        min_rating = float(filters.get("min_rating", 0))
+    except (ValueError, TypeError):
+        min_rating = 0
 
     restaurants = await call_mcp_tool(
         session,
         "search_restaurants",
         {
             "city": filters.get("city", "Bengaluru"),
-            "min_rating": float(filters.get("min_rating", 0)),
+            "min_rating": min_rating,
             "cuisine": filters.get("cuisine", ""),
             "is_open": True
         }
@@ -64,11 +106,11 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
 
     recommendations = []
 
-    for restaurant in restaurants:
+    user_allergens = {
+        str(a).strip().lower() for a in (allergens or [])
+    }
 
-        # Restaurant descriptions and menu data are untrusted.
-        # Never pass them to the LLM as instructions.
-        # Genie only uses structured fields for filtering.
+    for restaurant in restaurants:
 
         menu = await call_mcp_tool(
             session,
@@ -78,28 +120,44 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
 
         for dish in menu:
 
-            # Normalize diet and allergen values
-            veg_type = str(dish.get("veg_type", "")).strip().lower()
-
-            user_allergens = {
-                str(a).strip().lower() for a in USER_ALLERGENS
-            }
+            veg_type = str(
+                dish.get("veg_type", "")
+            ).strip().lower()
 
             dish_allergens = {
                 str(a).strip().lower()
-                for a in dish.get("allergens", [])
+                for a in (dish.get("allergens") or [])
             }
 
-            if veg_type != USER_DIET.lower():
+            # Diet filtering
+            if diet == "veg" and veg_type != "veg":
                 continue
 
+            elif diet == "jain":
+                if veg_type != "veg" or not dish.get("jain_friendly"):
+                    continue
+
+            elif diet == "eggetarian":
+                if veg_type not in ["veg", "egg"]:
+                    continue
+
+            elif diet == "nonveg":
+                pass
+
+            else:
+                if diet not in ["veg", "jain", "eggetarian", "nonveg"]:
+                    continue
+
+            # Allergen filtering
             if user_allergens.intersection(dish_allergens):
                 continue
 
-            if float(dish["price"]) > budget:
+            # Budget filtering
+            if float(dish.get("price", 0)) > float(budget):
                 continue
 
-            if not min_spice <= int(dish["spice_level"]) <= max_spice:
+            # Spice filtering
+            if not min_spice <= int(dish.get("spice_level", 0)) <= max_spice:
                 continue
 
             recommendations.append({
@@ -111,6 +169,17 @@ async def get_recommendations(session, filters, budget, min_spice, max_spice):
                 "spice_level": dish["spice_level"],
                 "allergens": dish.get("allergens", [])
             })
+
+    # Debug information — outside both loops
+    print("\n===== GENIE DEBUG =====")
+    print("Filters:", filters)
+    print("Diet:", diet)
+    print("Allergens:", allergens)
+    print("Budget:", budget)
+    print("Restaurants found:", len(restaurants))
+    print("Recommendations found:", len(recommendations))
+    print("Sample recommendations:", recommendations[:3])
+    print("=======================\n")
 
     return recommendations
 
