@@ -105,7 +105,9 @@ def search_restaurants(
             query = query.filter(Restaurant.city == city)
 
         if cuisine:
-            query = query.filter(Restaurant.cuisine == cuisine)
+            query = query.filter(
+                Restaurant.cuisine.ilike(f"%{cuisine.strip()}%")
+            )
 
         query = query.filter(Restaurant.rating >= min_rating)
 
@@ -169,7 +171,8 @@ def get_menu(restaurant_id: str) -> list[dict]:
 @mcp.tool()
 def add_to_cart(
     dish_id: str,
-    quantity: int = 1
+    quantity: int = 1,
+    allergen_acknowledged: bool = False
 ) -> dict:
     """Add a dish to the authenticated user's cart."""
 
@@ -200,11 +203,26 @@ def add_to_cart(
         if user.diet == "eggetarian" and dish.veg_type == "nonveg":
             return {"error": "Dish does not match your diet"}
 
-        user_allergens = set(user.allergens or [])
-        dish_allergens = set(dish.allergens or [])
+        user_allergens = {
+            str(a).strip().lower()
+            for a in (user.allergens or [])
+        }
 
-        if user_allergens.intersection(dish_allergens):
-            return {"error": "Dish contains your allergen"}
+        dish_allergens = {
+            str(a).strip().lower()
+            for a in (dish.allergens or [])
+        }
+
+        matched_allergens = user_allergens.intersection(dish_allergens)
+
+        if matched_allergens and not allergen_acknowledged:
+            return {
+                "warning": True,
+                "requires_acknowledgement": True,
+                "message": "This dish contains allergens in your profile.",
+                "allergens": sorted(matched_allergens),
+                "dish": dish.name
+            }
 
         cart = db.query(Cart).filter(
             Cart.user_id == user.id
@@ -248,6 +266,7 @@ def add_to_cart(
         db.close()
 
 
+
 @mcp.tool()
 def view_cart() -> dict:
     """View the authenticated user's cart."""
@@ -277,6 +296,12 @@ def view_cart() -> dict:
         cart_items = []
         total = 0
 
+        # Get user's saved allergens
+        user_allergens = {
+            str(a).strip().lower()
+            for a in (user.allergens or [])
+        }
+
         for item in items:
             dish = db.query(Dish).filter(
                 Dish.id == item.dish_id
@@ -288,12 +313,25 @@ def view_cart() -> dict:
             subtotal = dish.price * item.quantity
             total += subtotal
 
+            # Get dish allergens
+            dish_allergens = {
+                str(a).strip().lower()
+                for a in (dish.allergens or [])
+            }
+
+            # Find matching allergens
+            matched_allergens = user_allergens.intersection(
+                dish_allergens
+            )
+
             cart_items.append({
                 "dish_id": dish.id,
                 "dish_name": dish.name,
                 "price": dish.price,
                 "quantity": item.quantity,
-                "subtotal": subtotal
+                "subtotal": subtotal,
+                "allergens": dish.allergens or [],
+                "matched_allergens": sorted(matched_allergens)
             })
 
         return {
@@ -307,8 +345,10 @@ def view_cart() -> dict:
 
 
 
+
 @mcp.tool()
 def preview_order() -> dict:
+    """Preview the authenticated user's order with allergen information."""
     db = SessionLocal()
 
     try:
@@ -331,6 +371,12 @@ def preview_order() -> dict:
         if not cart_items:
             return {"error": "Cart is empty"}
 
+        # Get user's saved allergens
+        user_allergens = {
+            str(a).strip().lower()
+            for a in (user.allergens or [])
+        }
+
         items = []
         total = 0
 
@@ -345,12 +391,25 @@ def preview_order() -> dict:
             subtotal = dish.price * item.quantity
             total += subtotal
 
+            # Get dish allergens
+            dish_allergens = {
+                str(a).strip().lower()
+                for a in (dish.allergens or [])
+            }
+
+            # Find matching allergens
+            matched_allergens = user_allergens.intersection(
+                dish_allergens
+            )
+
             items.append({
                 "dish_id": dish.id,
                 "dish_name": dish.name,
                 "quantity": item.quantity,
                 "price": dish.price,
-                "subtotal": subtotal
+                "subtotal": subtotal,
+                "allergens": dish.allergens or [],
+                "matched_allergens": sorted(matched_allergens)
             })
 
         confirmation_id = secrets.token_urlsafe(32)
@@ -392,7 +451,8 @@ def preview_order() -> dict:
 @mcp.tool()
 def place_order(
     confirmation_id: str,
-    high_value_approved: bool = False
+    high_value_approved: bool = False,
+    allergen_acknowledged: bool = False
 ) -> dict:
     """Place an order for the authenticated user using a valid confirmation ID."""
 
@@ -479,10 +539,17 @@ def place_order(
                 for a in (dish.allergens or [])
             }
 
-            if user_allergens.intersection(dish_allergens):
+            matched_allergens = user_allergens.intersection(dish_allergens)
+
+            if matched_allergens and not allergen_acknowledged:
                 return {
-                    "error": "Dish contains your allergen"
+                    "warning": True,
+                    "requires_acknowledgement": True,
+                    "message": "Your order contains dishes with allergens in your profile.",
+                    "dish": dish.name,
+                    "allergens": sorted(matched_allergens)
                 }
+
 
             restaurant = db.query(Restaurant).filter(
                 Restaurant.id == dish.restaurant_id

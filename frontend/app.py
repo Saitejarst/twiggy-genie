@@ -21,10 +21,28 @@ DIET_MAP = {
 }
 
 
-def create_genie_token(diet, city, budget, allergens):
+def login_user(email, password):
     response = requests.post(
-        f"{API_URL}/api/eval/token",
+        f"{API_URL}/api/auth/login",
+        json={"email": email, "password": password},
+        timeout=20
+    )
+    if not response.ok:
+        try:
+            message = response.json().get("detail", "Login failed")
+        except ValueError:
+            message = response.text or "Login failed"
+        raise Exception(message)
+    return response.json()
+
+
+def register_user(name, email, password, diet, city, budget, allergens):
+    response = requests.post(
+        f"{API_URL}/api/auth/register",
         json={
+            "name": name,
+            "email": email,
+            "password": password,
             "diet": diet,
             "city": city,
             "budget": budget,
@@ -33,8 +51,12 @@ def create_genie_token(diet, city, budget, allergens):
         timeout=20
     )
     if not response.ok:
-        raise Exception(f"Backend error {response.status_code}: {response.text}")
-    return response.json()["token"]
+        try:
+            message = response.json().get("detail", "Registration failed")
+        except ValueError:
+            message = response.text or "Registration failed"
+        raise Exception(message)
+    return response.json()
 
 
 async def search_food(prompt, token, city, diet, allergens, budget):
@@ -53,36 +75,68 @@ async def search_food(prompt, token, city, diet, allergens, budget):
     return recommendations
 
 
-async def add_dish_to_cart(token, dish_id, quantity):
+async def add_dish_to_cart(
+    token, dish_id, quantity, allergen_acknowledged=False
+):
     async with mcp_connection(token) as session:
         result = await call_mcp_tool(
-            session, "add_to_cart",
-            {"dish_id": dish_id, "quantity": quantity}
+            session,
+            "add_to_cart",
+            {
+                "dish_id": dish_id,
+                "quantity": quantity,
+                "allergen_acknowledged": allergen_acknowledged
+            }
         )
-        cart = await call_mcp_tool(session, "view_cart")
-    return result, cart
 
+        response = result
+        if isinstance(response, list) and response:
+            response = response[0]
+
+        if isinstance(response, dict) and "result" in response:
+            response = response["result"]
+
+        if isinstance(response, dict) and response.get("warning"):
+            return result, None
+
+        cart = await call_mcp_tool(session, "view_cart")
+
+    return result, cart
 
 async def preview_checkout(token):
     async with mcp_connection(token) as session:
         return await call_mcp_tool(session, "preview_order")
 
 
-async def place_checkout_order(token, confirmation_id, high_value_approved):
+async def place_checkout_order(
+    token,
+    confirmation_id,
+    high_value_approved,
+    allergen_acknowledged=False
+):
     async with mcp_connection(token) as session:
         return await call_mcp_tool(
-            session, "place_order",
+            session,
+            "place_order",
             {
                 "confirmation_id": confirmation_id,
-                "high_value_approved": high_value_approved
+                "high_value_approved": high_value_approved,
+                "allergen_acknowledged": allergen_acknowledged
             }
         )
-
 
 async def track_checkout_order(token, order_id):
     async with mcp_connection(token) as session:
         return await call_mcp_tool(
             session, "track_order", {"order_id": int(order_id)}
+        )
+
+async def cancel_checkout_order(token, order_id):
+    async with mcp_connection(token) as session:
+        return await call_mcp_tool(
+            session,
+            "cancel_order",
+            {"order_id": int(order_id)}
         )
 
 
@@ -229,27 +283,176 @@ for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
+# Login and registration gate: users must authenticate before ordering.
+if not st.session_state.genie_token:
+    st.markdown("# 🍊 Welcome to Twiggy Genie")
+    st.caption("Sign in or create an account to start ordering.")
+
+    login_tab, register_tab = st.tabs(["Login", "Create account"])
+
+    with login_tab:
+        with st.form("twiggy_login_form"):
+            login_email = st.text_input("Email address", key="login_email")
+            login_password = st.text_input(
+                "Password", type="password", key="login_password"
+            )
+            login_submitted = st.form_submit_button("Login", use_container_width=True)
+
+        if login_submitted:
+            if not login_email.strip() or not login_password:
+                st.error("Enter your email and password.")
+            else:
+                try:
+                    with st.spinner("Signing you in..."):
+                        login_result = login_user(login_email.strip(), login_password)
+                    st.session_state.genie_token = login_result["access_token"]
+                    st.session_state.auth_email = login_email.strip()
+                    st.success("Login successful!")
+                    st.rerun()
+                except Exception as error:
+                    st.error(str(error))
+
+    with register_tab:
+        with st.form("twiggy_register_form"):
+            register_name = st.text_input("Full name", key="register_name")
+            register_email = st.text_input("Email address", key="register_email")
+            register_password = st.text_input(
+                "Password (at least 8 characters)",
+                type="password",
+                key="register_password"
+            )
+            register_diet_label = st.selectbox(
+                "Diet preference",
+                ["Vegetarian", "Jain", "Eggetarian", "Non-Vegetarian"],
+                key="register_diet"
+            )
+            register_city = st.selectbox(
+                "Delivery city",
+                ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"],
+                key="register_city"
+            )
+            register_budget = st.number_input(
+                "Your budget (₹)", min_value=100, max_value=5000,
+                value=500, step=50, key="register_budget"
+            )
+            register_allergens = st.multiselect(
+                "Avoid these allergens",
+                ["peanut", "milk", "egg", "shellfish", "soy", "tree_nut"],
+                key="register_allergens"
+            )
+            register_submitted = st.form_submit_button(
+                "Create account", use_container_width=True
+            )
+
+        if register_submitted:
+            if not register_name.strip() or not register_email.strip() or not register_password:
+                st.error("Please complete all required fields.")
+            elif len(register_password) < 8:
+                st.error("Password must contain at least 8 characters.")
+            else:
+                try:
+                    with st.spinner("Creating your account..."):
+                        register_user(
+                            register_name.strip(),
+                            register_email.strip(),
+                            register_password,
+                            DIET_MAP[register_diet_label],
+                            register_city,
+                            register_budget,
+                            register_allergens
+                        )
+                    st.success("Account created. Please log in using your email and password.")
+                except Exception as error:
+                    st.error(str(error))
+
+    st.stop()
+
+
 # Sidebar profile
+if "saved_preferences" not in st.session_state:
+    st.session_state.saved_preferences = {
+        "diet": "Vegetarian",
+        "city": "Bengaluru",
+        "budget": 500,
+        "allergens": ["egg", "milk"]
+    }
+
+saved = st.session_state.saved_preferences
+
+# Set widget defaults from saved preferences
+if "pref_diet" not in st.session_state:
+    st.session_state.pref_diet = saved["diet"]
+if "pref_city" not in st.session_state:
+    st.session_state.pref_city = saved["city"]
+if "pref_budget" not in st.session_state:
+    st.session_state.pref_budget = saved["budget"]
+if "pref_allergens" not in st.session_state:
+    st.session_state.pref_allergens = saved["allergens"]
+
 with st.sidebar:
     st.markdown("## ⚙️ Your preferences")
-    st.caption("Genie uses these settings to personalise food suggestions.")
-    diet = st.selectbox(
-        "Diet preference",
-        ["Vegetarian", "Jain", "Eggetarian", "Non-Vegetarian"]
-    )
-    city = st.selectbox(
-        "Delivery city",
-        ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"]
-    )
-    budget = st.number_input(
-        "Your budget (₹)", min_value=100, max_value=5000, value=500, step=50
-    )
-    allergens = st.multiselect(
-        "Avoid these allergens",
-        ["peanut", "milk", "egg", "shellfish", "soy", "tree_nut"]
-    )
-    st.divider()
-    st.caption("Your selected preferences are applied to Genie recommendations.")
+
+    if st.session_state.get("auth_email"):
+        st.caption(f"Signed in as {st.session_state.auth_email}")
+
+    if st.button("Log out", key="logout_button",
+                 use_container_width=True):
+        for key in ["genie_token", "auth_email", "recommendations",
+                    "cart", "order_preview", "placed_order"]:
+            st.session_state[key] = (
+                None if key in ["genie_token", "auth_email",
+                                "order_preview", "placed_order"] else []
+            )
+        st.rerun()
+
+    st.caption("Customise your food preferences.")
+
+    with st.form("preferences_form"):
+        diet = st.selectbox(
+            "Diet preference",
+            ["Vegetarian", "Jain", "Eggetarian", "Non-Vegetarian"],
+            key="pref_diet"
+        )
+
+        city = st.selectbox(
+            "Delivery city",
+            ["Bengaluru", "Mumbai", "Delhi",
+             "Hyderabad", "Pune", "Chennai"],
+            key="pref_city"
+        )
+
+        budget = st.number_input(
+            "Your budget (₹)",
+            min_value=100,
+            max_value=5000,
+            step=50,
+            key="pref_budget"
+        )
+
+        allergens = st.multiselect(
+            "Avoid these allergens",
+            ["peanut", "milk", "egg", "shellfish", "soy", "tree_nut"],
+            key="pref_allergens"
+        )
+
+        save_preferences = st.form_submit_button(
+            "Save Preferences",
+            use_container_width=True
+        )
+
+    if save_preferences:
+        st.session_state.saved_preferences = {
+            "diet": diet,
+            "city": city,
+            "budget": budget,
+            "allergens": allergens
+        }
+        st.session_state.recommendations = []
+        st.session_state.order_preview = None
+        st.success("Your preferences have been applied!")
+        st.rerun()
+
+    st.caption("Your saved preferences are used for food searches.")
 
 # Header
 header_left, header_right = st.columns([5, 1])
@@ -307,19 +510,17 @@ with st.form("food_search_form", clear_on_submit=False):
 # Search execution
 if submitted and prompt.strip():
     st.session_state.messages.append({"role": "user", "content": prompt.strip()})
+    preferences = st.session_state.saved_preferences
+
+    diet = preferences["diet"]
+    city = preferences["city"]
+    budget = preferences["budget"]
+    allergens = preferences["allergens"]
+
     selected_diet = DIET_MAP[diet]
+
     try:
         with st.spinner("Genie is finding something delicious..."):
-            profile = (selected_diet, city, float(budget), tuple(sorted(allergens)))
-            if (
-                st.session_state.genie_token is None
-                or st.session_state.token_profile != profile
-            ):
-                st.session_state.genie_token = create_genie_token(
-                    selected_diet, city, budget, allergens
-                )
-                st.session_state.token_profile = profile
-
             recommendations = asyncio.run(
                 search_food(
                     prompt.strip(),
@@ -370,11 +571,19 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+
 if st.session_state.recommendations:
-    dishes_to_show = st.session_state.recommendations[:10]
-    for start in range(0, len(dishes_to_show), 2):
+    all_dishes = st.session_state.recommendations[:20]
+
+    st.success(
+        f"Showing {len(all_dishes)} dishes out of "
+        f"{len(st.session_state.recommendations)} matching dishes."
+    )
+    # Display every matching dish, two per row
+    for start in range(0, len(all_dishes), 2):
         cols = st.columns(2, gap="medium")
-        for col, dish in zip(cols, dishes_to_show[start:start + 2]):
+
+        for col, dish in zip(cols, all_dishes[start:start + 2]):
             with col:
                 st.markdown(
                     f"""
@@ -388,17 +597,27 @@ if st.session_state.recommendations:
                     unsafe_allow_html=True
                 )
 
-    options = st.session_state.recommendations[:10]
+    # Allow selection from every matching dish
+    options = all_dishes
+
     st.markdown("### Add a dish to your cart")
+
     selected_index = st.selectbox(
         "Choose a dish",
         range(len(options)),
         format_func=lambda i: (
-            f"{options[i]['name']} — {options[i]['restaurant']} — ₹{options[i]['price']}"
+            f"{options[i]['name']} — "
+            f"{options[i]['restaurant']} — "
+            f"₹{options[i]['price']}"
         )
     )
+
     selected_dish = options[selected_index]
-    quantity = st.number_input("Quantity", min_value=1, max_value=20, value=1)
+    quantity = st.number_input(
+        "Quantity", min_value=1, max_value=20, value=1
+    )
+
+
     if st.button("Add to cart 🛒"):
         try:
             with st.spinner("Adding to cart..."):
@@ -409,19 +628,98 @@ if st.session_state.recommendations:
                         quantity
                     )
                 )
-            has_error = any(
-                isinstance(item, dict) and "error" in item for item in result
-            )
-            if has_error:
-                st.error(f"Could not add dish: {result}")
+
+            response = result
+            if isinstance(response, list) and response:
+                response = response[0]
+
+            if isinstance(response, dict) and "result" in response:
+                response = response["result"]
+
+            if isinstance(response, dict) and response.get("warning"):
+                st.session_state.pending_allergen_add = {
+                    "dish_id": selected_dish["dish_id"],
+                    "quantity": quantity,
+                    "warning": response
+                }
+                st.rerun()
+
+            elif isinstance(response, dict) and response.get("error"):
+                st.error(response["error"])
+
             else:
-                st.success("Dish added to your cart.")
                 st.session_state.cart = cart
+                st.success("Dish added to your cart.")
+
         except Exception as error:
             st.error(f"Cart error: {error}")
             st.code(traceback.format_exc())
-else:
-    st.info("Search above or choose a cuisine to see matching dishes.")
+
+
+# Show allergen warning and acknowledgement
+pending = st.session_state.get("pending_allergen_add")
+
+if pending:
+    warning = pending["warning"]
+
+    st.warning(
+        f"⚠️ Allergen warning for {warning.get('dish', 'this dish')}"
+    )
+
+    st.write(warning.get("message", "This dish contains profile allergens."))
+
+    st.write(
+        "Matched allergens: "
+        + ", ".join(warning.get("allergens", []))
+    )
+
+    st.caption(
+        "Please only continue if you understand and accept this allergen risk. "
+        "Acknowledgement does not make the food safe."
+    )
+
+    acknowledged = st.checkbox(
+        "I understand this dish contains the listed allergens and want to continue.",
+        key="add_allergen_acknowledged"
+    )
+
+    if st.button(
+        "Acknowledge and add to cart",
+        disabled=not acknowledged
+    ):
+        try:
+            with st.spinner("Adding acknowledged dish..."):
+                result, cart = asyncio.run(
+                    add_dish_to_cart(
+                        st.session_state.genie_token,
+                        pending["dish_id"],
+                        pending["quantity"],
+                        allergen_acknowledged=True
+                    )
+                )
+
+            response = result
+            if isinstance(response, list) and response:
+                response = response[0]
+
+            if isinstance(response, dict) and "result" in response:
+                response = response["result"]
+
+            if isinstance(response, dict) and response.get("error"):
+                st.error(response["error"])
+
+            elif isinstance(response, dict) and response.get("warning"):
+                st.warning(response.get("message", "Allergen warning remains."))
+
+            else:
+                st.session_state.cart = cart
+                st.session_state.pending_allergen_add = None
+                st.success("Dish added to your cart.")
+                st.rerun()
+
+        except Exception as error:
+            st.error(f"Cart error: {error}")
+            st.code(traceback.format_exc())
 
 # Cart
 if st.session_state.cart:
@@ -572,7 +870,8 @@ if st.session_state.order_preview:
                         place_checkout_order(
                             st.session_state.genie_token,
                             confirmation_id,
-                            high_value_approved
+                            high_value_approved,
+                            allergen_acknowledged=True
                         )
                     )
                 if result and isinstance(result[0], dict):
@@ -666,6 +965,31 @@ if st.session_state.placed_order:
         except Exception as error:
             st.error(f"Tracking error: {error}")
             st.code(traceback.format_exc())
+
+
+    if order_status == "PLACED":
+        if st.button("Cancel Order", key="cancel_order_button"):
+            try:
+                with st.spinner("Cancelling order..."):
+                    result = asyncio.run(
+                        cancel_checkout_order(
+                            st.session_state.genie_token,
+                            order_id
+                        )
+                    )
+
+                response = result[0] if result else {}
+
+                if isinstance(response, dict) and response.get("status") == "CANCELLED":
+                    st.session_state.placed_order["status"] = "CANCELLED"
+                    st.success("Order cancelled successfully!")
+                    st.rerun()
+                else:
+                    st.error(f"Cancellation failed: {response}")
+
+            except Exception as error:
+                st.error(f"Cancellation error: {error}")
+
 
 # Ask Genie helper
 with st.expander("✨ Ask Genie — chat-style search"):

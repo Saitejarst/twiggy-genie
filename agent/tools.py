@@ -16,7 +16,9 @@ async def mcp_connection(token):
 
     async with streamablehttp_client(
         MCP_URL,
-        headers=headers
+        headers=headers,
+        timeout=30,
+        terminate_on_close=True
     ) as (read, write, get_session_id):
 
         async with ClientSession(read, write) as session:
